@@ -1,0 +1,156 @@
+name: Build Mihomo GeoSite.dat with JP-EXTRA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-mihomo-geosite.yml'
+      - 'geosite.dat'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: japan-mihomo-geosite-dat
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout Japan GeoSite source
+        uses: actions/checkout@v4
+
+      - name: Fetch global GeoSite base
+        run: |
+          set -euo pipefail
+          mkdir -p work dist
+          curl --fail --location --retry 3 \
+            https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat \
+            -o work/global-geosite.dat
+          test -s work/global-geosite.dat
+          test -s geosite.dat
+          echo "Global base bytes: $(wc -c < work/global-geosite.dat)"
+          echo "JP-EXTRA bytes: $(wc -c < geosite.dat)"
+
+      - name: Merge GeoSite protobuf lists
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def read_varint(buf, pos):
+              value = 0
+              shift = 0
+              while pos < len(buf):
+                  b = buf[pos]
+                  pos += 1
+                  value |= (b & 0x7f) << shift
+                  if not b & 0x80:
+                      return value, pos
+                  shift += 7
+                  if shift >= 64:
+                      raise ValueError("protobuf varint too long")
+              raise ValueError("truncated protobuf varint")
+
+          def fields(buf):
+              pos = 0
+              while pos < len(buf):
+                  tag, pos = read_varint(buf, pos)
+                  number, wire = tag >> 3, tag & 7
+                  if number == 0:
+                      raise ValueError("invalid protobuf field number")
+                  if wire == 0:
+                      value, pos = read_varint(buf, pos)
+                  elif wire == 1:
+                      value = buf[pos:pos+8]
+                      if len(value) != 8:
+                          raise ValueError("truncated fixed64")
+                      pos += 8
+                  elif wire == 2:
+                      size, pos = read_varint(buf, pos)
+                      value = buf[pos:pos+size]
+                      if len(value) != size:
+                          raise ValueError("truncated length-delimited field")
+                      pos += size
+                  elif wire == 5:
+                      value = buf[pos:pos+4]
+                      if len(value) != 4:
+                          raise ValueError("truncated fixed32")
+                      pos += 4
+                  else:
+                      raise ValueError(f"unsupported wire type {wire}")
+                  yield number, wire, value
+
+          def category_codes(blob):
+              codes = []
+              for number, wire, entry in fields(blob):
+                  if number != 1 or wire != 2:
+                      raise ValueError("GeoSiteList must contain repeated field 1 messages")
+                  code_fields = [v for f,w,v in fields(entry) if f == 1 and w == 2]
+                  if len(code_fields) != 1:
+                      raise ValueError("GeoSite entry has missing or duplicate country_code")
+                  codes.append(code_fields[0].decode("utf-8"))
+              return codes
+
+          base = Path("work/global-geosite.dat").read_bytes()
+          extra = Path("geosite.dat").read_bytes()
+          base_codes = category_codes(base)
+          extra_codes = category_codes(extra)
+
+          if not base_codes or "CN" not in {x.upper() for x in base_codes}:
+              raise SystemExit("Global GeoSite base missing required CN category")
+          if len(extra_codes) != 1 or extra_codes[0].upper() != "JP-EXTRA":
+              raise SystemExit(f"Expected exactly JP-EXTRA source category, got {extra_codes}")
+          if any(x.upper() == "JP-EXTRA" for x in base_codes):
+              raise SystemExit("JP-EXTRA already exists in global base; refusing duplicate merge")
+
+          # GeoSiteList is repeated field 1. Concatenating two serialized lists
+          # preserves both message sequences without changing either message.
+          merged = base + extra
+          out = Path("dist/GeoSite.dat")
+          out.write_bytes(merged)
+
+          merged_codes = category_codes(merged)
+          if len(merged_codes) != len(base_codes) + len(extra_codes):
+              raise SystemExit("Merged category count mismatch")
+          if merged_codes.count(extra_codes[0]) != 1:
+              raise SystemExit("JP-EXTRA category not present exactly once")
+
+          print(f"Global categories: {len(base_codes)}")
+          print(f"Added categories: {extra_codes}")
+          print(f"Merged categories: {len(merged_codes)}")
+          print(f"GeoSite.dat bytes: {len(merged)}")
+          PY
+
+      - name: Validate with Mihomo v1.19.34
+        run: |
+          set -euo pipefail
+          go install github.com/metacubex/mihomo@v1.19.34
+          cat > work/mihomo-test.yaml <<'YAML'
+          mixed-port: 17891
+          mode: rule
+          geodata-mode: true
+          rules:
+            - GEOSITE,CN,DIRECT
+            - GEOSITE,JP-EXTRA,DIRECT
+            - MATCH,DIRECT
+          YAML
+          "$(go env GOPATH)/bin/mihomo" -t -d "$PWD/dist" -f work/mihomo-test.yaml
+
+      - name: Create checksum and publish
+        run: |
+          set -euo pipefail
+          sha256sum dist/GeoSite.dat > dist/GeoSite.dat.sha256
+          install -m 0644 dist/GeoSite.dat ./GeoSite.dat
+          install -m 0644 dist/GeoSite.dat.sha256 ./GeoSite.dat.sha256
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add GeoSite.dat GeoSite.dat.sha256
+          if git diff --cached --quiet; then
+            echo "No output changes"
+          else
+            git commit -m "build: publish Mihomo GeoSite.dat with JP-EXTRA"
+            git push
+          fi
