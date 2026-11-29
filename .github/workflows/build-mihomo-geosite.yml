@@ -107,9 +107,10 @@ jobs:
           if any(x.upper() == "JP-EXTRA" for x in base_codes):
               raise SystemExit("JP-EXTRA already exists in global base; refusing duplicate merge")
 
-          # The MetaCubeX base currently has CN but no standalone JP category.
-          # Keep CN and the repository's Japan-specific JP-EXTRA list only.
-          allowed = {"CN", "JP-EXTRA"}
+          # Preserve the complete global GeoSite base except Indonesia (ID).
+          # The repository's Japan-specific JP-EXTRA list is appended below.
+          # Other country and non-country categories remain untouched.
+          forbidden = {"ID"}
           entries = []
           pos = 0
           while pos < len(base):
@@ -126,7 +127,7 @@ jobs:
               codes = [v.decode("utf-8") for f,w,v in fields(entry) if f == 1 and w == 2]
               if len(codes) != 1:
                   raise SystemExit(f"Invalid GeoSite country_code: {codes}")
-              if codes[0].upper() in allowed:
+              if codes[0].upper() not in forbidden:
                   entries.append(base[start:pos])
           # Append JP-EXTRA source message unchanged (one outer field-1 message).
           extra_pos = 0
@@ -140,13 +141,13 @@ jobs:
           out.write_bytes(merged)
 
           merged_codes = category_codes(merged)
-          expected = {"CN", "JP-EXTRA"}
-          if {x.upper() for x in merged_codes} != expected:
-              raise SystemExit(f"Expected only {sorted(expected)}, got {merged_codes}")
-          if len(merged_codes) != 2:
-              raise SystemExit(f"Duplicate or missing GeoSite categories: {merged_codes}")
-          if any(x.upper() == "ID" for x in merged_codes):
+          merged_set = {x.upper() for x in merged_codes}
+          if "ID" in merged_set:
               raise SystemExit("Indonesia category ID must not be present")
+          if not {"CN", "JP-EXTRA"}.issubset(merged_set):
+              raise SystemExit(f"Required CN and JP-EXTRA categories missing: {merged_codes}")
+          if len(merged_codes) != len(merged_set):
+              raise SystemExit(f"Duplicate GeoSite categories: {merged_codes}")
 
           print(f"Allowed GeoSite categories: {merged_codes}")
           print(f"Retained categories: {len(merged_codes)}")
