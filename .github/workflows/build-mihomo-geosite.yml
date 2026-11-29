@@ -100,8 +100,10 @@ jobs:
           extra_codes = category_codes(extra)
 
           base_set = {x.upper() for x in base_codes}
-          if not {"CN", "JP"}.issubset(base_set):
-              raise SystemExit("Global GeoSite base must contain both CN and JP")
+          if "CN" not in base_set:
+              raise SystemExit(f"Global GeoSite base missing CN; categories={base_codes}")
+          if "JP" not in base_set:
+              raise SystemExit(f"Global GeoSite base has no JP category; categories={base_codes}")
           if len(extra_codes) != 1 or extra_codes[0].upper() != "JP-EXTRA":
               raise SystemExit(f"Expected exactly JP-EXTRA source category, got {extra_codes}")
           if any(x.upper() == "JP-EXTRA" for x in base_codes):
