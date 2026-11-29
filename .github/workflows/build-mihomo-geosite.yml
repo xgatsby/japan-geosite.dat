@@ -127,7 +127,12 @@ jobs:
       - name: Validate with Mihomo v1.19.34
         run: |
           set -euo pipefail
-          go install github.com/metacubex/mihomo@v1.19.34
+          curl --fail --location --retry 3 \
+            https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1.19.34.gz \
+            -o work/mihomo.gz
+          gzip -dc work/mihomo.gz > work/mihomo
+          chmod +x work/mihomo
+          work/mihomo -v
           cat > work/mihomo-test.yaml <<'YAML'
           mixed-port: 17891
           mode: rule
@@ -137,7 +142,7 @@ jobs:
             - GEOSITE,JP-EXTRA,DIRECT
             - MATCH,DIRECT
           YAML
-          "$(go env GOPATH)/bin/mihomo" -t -d "$PWD/dist" -f work/mihomo-test.yaml
+          work/mihomo -t -d "$PWD/dist" -f work/mihomo-test.yaml
 
       - name: Create checksum and publish
         run: |
