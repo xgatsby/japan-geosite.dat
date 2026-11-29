@@ -99,28 +99,57 @@ jobs:
           base_codes = category_codes(base)
           extra_codes = category_codes(extra)
 
-          if not base_codes or "CN" not in {x.upper() for x in base_codes}:
-              raise SystemExit("Global GeoSite base missing required CN category")
+          base_set = {x.upper() for x in base_codes}
+          if not {"CN", "JP"}.issubset(base_set):
+              raise SystemExit("Global GeoSite base must contain both CN and JP")
           if len(extra_codes) != 1 or extra_codes[0].upper() != "JP-EXTRA":
               raise SystemExit(f"Expected exactly JP-EXTRA source category, got {extra_codes}")
           if any(x.upper() == "JP-EXTRA" for x in base_codes):
               raise SystemExit("JP-EXTRA already exists in global base; refusing duplicate merge")
 
-          # GeoSiteList is repeated field 1. Concatenating two serialized lists
-          # preserves both message sequences without changing either message.
-          merged = base + extra
+          # Keep only the two country categories CN and JP from global data,
+          # plus the explicitly Japan-specific JP-EXTRA supplement.
+          allowed = {"CN", "JP", "JP-EXTRA"}
+          entries = []
+          pos = 0
+          while pos < len(base):
+              start = pos
+              tag, pos = read_varint(base, pos)
+              number, wire = tag >> 3, tag & 7
+              if number != 1 or wire != 2:
+                  raise SystemExit("Unexpected top-level GeoSiteList field")
+              size, pos = read_varint(base, pos)
+              entry = base[pos:pos+size]
+              if len(entry) != size:
+                  raise SystemExit("Truncated GeoSite entry")
+              pos += size
+              codes = [v.decode("utf-8") for f,w,v in fields(entry) if f == 1 and w == 2]
+              if len(codes) != 1:
+                  raise SystemExit(f"Invalid GeoSite country_code: {codes}")
+              if codes[0].upper() in allowed:
+                  entries.append(base[start:pos])
+          # Append JP-EXTRA source message unchanged (one outer field-1 message).
+          extra_pos = 0
+          extra_tag, extra_pos = read_varint(extra, extra_pos)
+          extra_size, extra_pos = read_varint(extra, extra_pos)
+          if extra_tag != 10 or extra_pos + extra_size != len(extra):
+              raise SystemExit("JP-EXTRA source is not exactly one GeoSiteList entry")
+          entries.append(extra)
+          merged = b"".join(entries)
           out = Path("dist/GeoSite.dat")
           out.write_bytes(merged)
 
           merged_codes = category_codes(merged)
-          if len(merged_codes) != len(base_codes) + len(extra_codes):
-              raise SystemExit("Merged category count mismatch")
-          if merged_codes.count(extra_codes[0]) != 1:
-              raise SystemExit("JP-EXTRA category not present exactly once")
+          expected = {"CN", "JP", "JP-EXTRA"}
+          if {x.upper() for x in merged_codes} != expected:
+              raise SystemExit(f"Expected only {sorted(expected)}, got {merged_codes}")
+          if len(merged_codes) != 3:
+              raise SystemExit(f"Duplicate or missing GeoSite categories: {merged_codes}")
+          if any(x.upper() == "ID" for x in merged_codes):
+              raise SystemExit("Indonesia category ID must not be present")
 
-          print(f"Global categories: {len(base_codes)}")
-          print(f"Added categories: {extra_codes}")
-          print(f"Merged categories: {len(merged_codes)}")
+          print(f"Allowed GeoSite categories: {merged_codes}")
+          print(f"Filtered global categories: {len(merged_codes) - 1}")
           print(f"GeoSite.dat bytes: {len(merged)}")
           PY
 
